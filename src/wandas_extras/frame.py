@@ -34,6 +34,9 @@ from wandas_extras.operations import (
     validate_rpm_params,
 )
 
+ORDER_PASSBAND = 0.4
+"""order_tracks takes orders up to this times samples_per_rev (about 2 % low there, by flattop)."""
+
 
 def _validate_rpm(params: Mapping[str, Any]) -> None:
     validate_rpm_params(params.get("pulses_per_rev", 1), params.get("threshold"))
@@ -171,18 +174,21 @@ class ExtrasFrame(ChannelFrame):
         STFT in blocks of ``revs_per_block`` revolutions with half overlap. Only blocks that lie
         wholly inside the resampled signal are used. For each order the largest bin among the
         nearest bin and its neighbours is taken, so an order between bins is not under-read. Like
-        ``find_peaks()``, this computes the data and returns a table, not a Frame.
+        ``find_peaks()``, this computes the data and returns a table, not a Frame. Orders go up to
+        ``0.4 * samples_per_rev``; above that the anti-alias filter of :meth:`angle_resample`
+        weakens them.
 
         Returns:
             A long table with columns ``channel`` (label), ``rpm`` (mean speed of the block),
             ``order`` and ``amplitude`` (peak, in the channel unit), one row per channel, block and
             order.
         """
-        too_high = [o for o in orders if not 0 <= o <= samples_per_rev / 2]
+        top = ORDER_PASSBAND * samples_per_rev
+        too_high = [o for o in orders if not 0 <= o <= top]
         if too_high:
             raise ValueError(
-                f"orders {too_high} are outside 0 to samples_per_rev / 2 = {samples_per_rev / 2:g}; "
-                "raise samples_per_rev to track higher orders"
+                f"orders {too_high} are outside 0 to {ORDER_PASSBAND:g} * samples_per_rev = {top:g}, where the "
+                "anti-alias filter of angle_resample keeps the amplitude; raise samples_per_rev to track higher orders"
             )
         angle = self.angle_resample(tacho, pulses_per_rev, samples_per_rev, threshold)
         _, fine_times, factor = self._angle_sample_times(tacho, pulses_per_rev, samples_per_rev, threshold, None)

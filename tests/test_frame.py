@@ -195,6 +195,18 @@ def test_angle_resample_keeps_the_input_frame_and_the_kept_angles():
     assert angle.n_samples == len(fine[::factor])
 
 
+def test_angle_resample_refuses_a_stop_that_would_need_a_huge_oversampled_signal():
+    # 3000 rpm with one 4 s revolution in the middle: oversampling for it would be far longer than the signal
+    t = np.arange(int(FS * 7.0)) / FS
+    rev = np.select([t < 1.0, t < 5.0], [50.0 * t, 50.0 + (t - 1.0) / 4.0], 51.0 + (t - 5.0) * 50.0)
+    tacho = (np.mod(rev, 1.0) < 0.1).astype(float) * 5.0
+    frame = _frame(np.vstack([np.sin(2 * np.pi * 3 * rev), tacho]), ch_labels=["vib", "tacho"])
+
+    with pytest.raises(ValueError, match=r"the slowest revolution \(15 rpm\) .* give rpm_range"):
+        frame.angle_resample("tacho")
+    assert frame.angle_resample("tacho", rpm_range=(1000.0, 4000.0)).n_samples > 0
+
+
 def test_angle_resample_needs_another_channel():
     tacho, _ = _run_up_tacho()
     with pytest.raises(ValueError, match="at least one other channel"):
@@ -271,8 +283,8 @@ def test_angle_arguments_are_checked_where_they_are_given():
         frame.angle_resample("tacho", rpm_range=(5000.0, 6000.0))
     with pytest.raises(ValueError, match="keeps no angles"):
         frame.angle_resample("tacho", rpm_range=(1400.0, 1000.0))
-    with pytest.raises(ValueError, match=r"orders \[40.0\] are outside 0 to samples_per_rev / 2 = 32"):
-        frame.order_tracks([1.0, 40.0], tacho="tacho")
+    with pytest.raises(ValueError, match=r"orders \[30.0\] are outside 0 to 0.4 \* samples_per_rev = 25.6"):
+        frame.order_tracks([1.0, 30.0], tacho="tacho")
 
 
 @pytest.mark.parametrize(("samples_per_rev", "revs_per_block"), [(64, 8), (16, 1)])

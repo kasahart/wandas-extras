@@ -91,6 +91,10 @@ def angle_sample_times(
     return times
 
 
+MAX_OVERSAMPLED_LENGTH = 16
+"""Largest length of the oversampled angle signal, as a multiple of the time signal's length."""
+
+
 def angle_oversampling(
     tacho: NDArrayReal,
     fs: float,
@@ -104,13 +108,22 @@ def angle_oversampling(
     At that density no content of the time signal folds over, so a low-pass in the angle domain can
     remove the orders above ``samples_per_rev / 2`` before keeping every ``factor``-th sample. The
     density is checked at the slowest revolution between two pulses (no slower than ``rpm_lo`` with
-    ``rpm_range``).
+    ``rpm_range``). Raises ValueError when the oversampled signal would be more than
+    ``MAX_OVERSAMPLED_LENGTH`` times the length of the time signal (a stop or a missing pulse).
     """
     t = rising_edge_times(np.asarray(tacho, dtype=float), fs, threshold)
     seconds_per_rev = float(np.max(np.diff(t))) * pulses_per_rev
     if rpm_range is not None and rpm_range[0] > 0:
         seconds_per_rev = min(seconds_per_rev, 60 / rpm_range[0])
-    return max(1, int(np.ceil(fs * seconds_per_rev / samples_per_rev)))
+    factor = max(1, int(np.ceil(fs * seconds_per_rev / samples_per_rev)))
+    n_fine = (len(t) - 1) / pulses_per_rev * samples_per_rev * factor
+    if n_fine > MAX_OVERSAMPLED_LENGTH * len(tacho):
+        raise ValueError(
+            f"the slowest revolution ({60 / seconds_per_rev:.0f} rpm) would make the anti-alias step "
+            f"{n_fine / len(tacho):.0f} times longer than the signal; give rpm_range=(rpm_lo, rpm_hi) "
+            "to leave out the slow part, or check the tachometer for missing pulses"
+        )
+    return factor
 
 
 class AngleResample(AudioOperation[NDArrayReal, NDArrayReal]):
