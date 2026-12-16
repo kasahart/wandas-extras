@@ -135,9 +135,10 @@ class ExtrasFrame(ChannelFrame):
         ``factor`` large enough that the angle samples are at least as dense as the time samples
         at the slowest speed, then brought to ``samples_per_rev`` by the wandas ``resampling``
         (a polyphase low-pass). The cut-off is an order, so it follows the speed. Orders just below
-        ``samples_per_rev / 2`` are weakened by the transition band of that filter (about 0.8 at
-        ``0.47 * samples_per_rev``), so give ``samples_per_rev`` room above the highest order of
-        interest. The intermediate signal is ``factor`` times longer while it is computed.
+        ``samples_per_rev / 2`` are weakened by the transition band of that filter (about 0.95 at
+        ``0.44 * samples_per_rev`` and 0.8 at ``0.47 * samples_per_rev``), so give
+        ``samples_per_rev`` room above the highest order of interest. The intermediate signal is
+        ``factor`` times longer while it is computed.
 
         Args:
             tacho: Index or label of the tachometer channel. It is left out of the result.

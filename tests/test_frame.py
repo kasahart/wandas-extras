@@ -169,6 +169,32 @@ def test_rpm_range_keeps_only_that_speed():
     assert part.n_samples < full.n_samples
 
 
+def test_orders_above_half_the_samples_per_rev_are_removed_not_folded():
+    # 64 samples per revolution show orders up to 32. Order 45 would fold onto 64 - 45 = 19.
+    frame = _run_up_frame(orders=((12.0, 0.5), (45.0, 0.5)))
+
+    spec = frame.angle_resample("tacho", samples_per_rev=64).order_spectrum(revs_per_block=16, window="flattop")
+
+    amp = np.abs(np.asarray(spec.data))
+    assert amp[int(np.argmin(np.abs(spec.orders - 12.0)))] == pytest.approx(0.5, rel=0.01)
+    assert amp[int(np.argmin(np.abs(spec.orders - 19.0)))] < 0.005
+
+
+def test_angle_resample_keeps_the_input_frame_and_the_kept_angles():
+    frame = _run_up_frame()
+    before = np.asarray(frame.data).copy()
+
+    angle = frame.angle_resample("tacho", samples_per_rev=64)
+
+    np.testing.assert_array_equal(np.asarray(frame.data), before)
+    assert angle.sampling_rate == 64
+    assert [ch.label for ch in angle.channels] == ["vib"]
+    # every factor-th oversampled angle is an angle of the result, so the count matches 1 / 64 rev steps
+    _, fine, factor = frame._angle_sample_times("tacho", 1, 64, None, None)
+    assert factor > 1
+    assert angle.n_samples == len(fine[::factor])
+
+
 def test_angle_resample_needs_another_channel():
     tacho, _ = _run_up_tacho()
     with pytest.raises(ValueError, match="at least one other channel"):
