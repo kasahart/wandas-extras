@@ -24,9 +24,18 @@ from wandas.pipeline import (
     recipe_definition,
     recipe_operation,
 )
-from wandas.processing import Welch
+from wandas.processing import ReSampling, Welch
 
-from wandas_extras.operations import AngleResample, TachoRpm, angle_sample_times, validate_rpm_params
+from wandas_extras.operations import (
+    AngleResample,
+    TachoRpm,
+    angle_oversampling,
+    angle_sample_times,
+    validate_rpm_params,
+)
+
+ORDER_PASSBAND = 0.4
+"""order_tracks takes orders up to this times samples_per_rev (about 2 % low there, by flattop)."""
 
 
 def _validate_rpm(params: Mapping[str, Any]) -> None:
@@ -124,11 +133,15 @@ class ExtrasFrame(ChannelFrame):
         of those angles. A Recipe records these arguments, so replaying it finds the pulses of its
         own input again.
 
-        No anti-alias filter is applied: content above order ``samples_per_rev / 2`` folds into
-        lower orders. The highest order is a frequency that falls with the speed, so low-pass the
-        other channels first (not the tachometer channel) with ``low_pass_filter`` well below
-        ``samples_per_rev / 2 * min_rpm / 60`` Hz, where ``min_rpm`` is the lowest speed kept
-        (raise it with ``rpm_range``). Leave room for the transition band of the filter.
+        Orders above ``samples_per_rev / 2`` are removed, not folded into lower orders: the
+        channels are first interpolated at ``samples_per_rev * factor`` angles per revolution, with
+        ``factor`` large enough that the angle samples are at least as dense as the time samples
+        at the slowest speed, then brought to ``samples_per_rev`` by the wandas ``resampling``
+        (a polyphase low-pass). The cut-off is an order, so it follows the speed. Orders just below
+        ``samples_per_rev / 2`` are weakened by the transition band of that filter (about 0.95 at
+        ``0.44 * samples_per_rev`` and 0.8 at ``0.47 * samples_per_rev``), so give
+        ``samples_per_rev`` room above the highest order of interest. The intermediate signal is
+        ``factor`` times longer while it is computed.
 
         Args:
             tacho: Index or label of the tachometer channel. It is left out of the result.
@@ -142,8 +155,8 @@ class ExtrasFrame(ChannelFrame):
             An AngleFrame whose sample axis is revolutions (``sampling_rate`` is samples per
             revolution) with the other channels.
         """
-        index, times = self._angle_sample_times(tacho, pulses_per_rev, samples_per_rev, threshold, rpm_range)
-        return self._angle_frame(index, times, samples_per_rev)
+        index, times, factor = self._angle_sample_times(tacho, pulses_per_rev, samples_per_rev, threshold, rpm_range)
+        return self._angle_frame(index, times, samples_per_rev, factor)
 
     def order_tracks(
         self,
@@ -161,21 +174,25 @@ class ExtrasFrame(ChannelFrame):
         STFT in blocks of ``revs_per_block`` revolutions with half overlap. Only blocks that lie
         wholly inside the resampled signal are used. For each order the largest bin among the
         nearest bin and its neighbours is taken, so an order between bins is not under-read. Like
-        ``find_peaks()``, this computes the data and returns a table, not a Frame.
+        ``find_peaks()``, this computes the data and returns a table, not a Frame. Orders go up to
+        ``0.4 * samples_per_rev``; above that the anti-alias filter of :meth:`angle_resample`
+        weakens them.
 
         Returns:
             A long table with columns ``channel`` (label), ``rpm`` (mean speed of the block),
             ``order`` and ``amplitude`` (peak, in the channel unit), one row per channel, block and
             order.
         """
-        too_high = [o for o in orders if not 0 <= o <= samples_per_rev / 2]
+        top = ORDER_PASSBAND * samples_per_rev
+        too_high = [o for o in orders if not 0 <= o <= top]
         if too_high:
             raise ValueError(
-                f"orders {too_high} are outside 0 to samples_per_rev / 2 = {samples_per_rev / 2:g}; "
-                "raise samples_per_rev to track higher orders"
+                f"orders {too_high} are outside 0 to {ORDER_PASSBAND:g} * samples_per_rev = {top:g}, where the "
+                "anti-alias filter of angle_resample keeps the amplitude; raise samples_per_rev to track higher orders"
             )
         angle = self.angle_resample(tacho, pulses_per_rev, samples_per_rev, threshold)
-        _, times = self._angle_sample_times(tacho, pulses_per_rev, samples_per_rev, threshold, None)
+        _, fine_times, factor = self._angle_sample_times(tacho, pulses_per_rev, samples_per_rev, threshold, None)
+        times = fine_times[::factor]  # the times of the angles kept in the result
         n_fft = samples_per_rev * revs_per_block
         spec = angle.stft(n_fft=n_fft, hop_length=n_fft // 2, window=window)
         starts = np.rint(np.asarray(spec.times) * samples_per_rev).astype(int) - n_fft // 2
@@ -201,8 +218,12 @@ class ExtrasFrame(ChannelFrame):
         samples_per_rev: int,
         threshold: float | None,
         rpm_range: tuple[float, float] | None,
-    ) -> tuple[int, np.ndarray]:
-        """Index of the tachometer channel and the times of equal angles (computes that channel only)."""
+    ) -> tuple[int, np.ndarray, int]:
+        """Index of the tachometer channel, the times of the oversampled angles and the oversampling factor.
+
+        Computes the tachometer channel only. The angles are ``1 / (samples_per_rev * factor)``
+        revolution apart; every ``factor``-th one is an angle of the result.
+        """
         _validate_angle_resample(
             {"pulses_per_rev": pulses_per_rev, "samples_per_rev": samples_per_rev, "threshold": threshold}
         )
@@ -210,28 +231,35 @@ class ExtrasFrame(ChannelFrame):
         index %= self.n_channels
         if self.n_channels < 2:
             raise ValueError("angle_resample needs a tachometer channel and at least one other channel")
-        times = angle_sample_times(
-            np.asarray(self._float_data[index].compute()),
-            float(self.sampling_rate),
-            pulses_per_rev,
-            samples_per_rev,
-            threshold,
-            rpm_range,
-        )
-        return index, times
+        tacho_data = np.asarray(self._float_data[index].compute())
+        fs = float(self.sampling_rate)
+        factor = angle_oversampling(tacho_data, fs, pulses_per_rev, samples_per_rev, threshold, rpm_range)
+        times = angle_sample_times(tacho_data, fs, pulses_per_rev, samples_per_rev * factor, threshold, rpm_range)
+        return index, times, factor
 
-    def _angle_frame(self, index: int, times: np.ndarray, samples_per_rev: int) -> AngleFrame:
+    def _angle_frame(self, index: int, times: np.ndarray, samples_per_rev: int, factor: int) -> AngleFrame:
         keep = [i for i in range(self.n_channels) if i != index]
         channel_metadata = self._metadata_after_analysis()
         operation = AngleResample(self.sampling_rate, sample_times=times, drop_channel=index)
-        return self._apply_operation_instance(
+        fine = self._apply_operation_instance(
             operation,
             output_frame_class=AngleFrame,
             frame_metadata_updates={
-                "sampling_rate": float(samples_per_rev),
+                "sampling_rate": float(samples_per_rev * factor),
                 "channel_metadata": [channel_metadata[i] for i in keep],
                 "channel_ids": [self._channel_ids[i] for i in keep],
                 "source_time_offset": 0.0,
+            },
+        )
+        if factor == 1:
+            return fine
+        # The wandas polyphase resampling low-passes at samples_per_rev / 2 orders and keeps every factor-th angle.
+        return fine._apply_operation_instance(
+            ReSampling(fine.sampling_rate, target_sr=float(samples_per_rev)),
+            output_frame_class=AngleFrame,
+            frame_metadata_updates={
+                "sampling_rate": float(samples_per_rev),
+                "channel_metadata": fine._metadata_after_analysis(),
             },
         )
 
