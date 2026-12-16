@@ -91,6 +91,28 @@ def angle_sample_times(
     return times
 
 
+def angle_oversampling(
+    tacho: NDArrayReal,
+    fs: float,
+    pulses_per_rev: int,
+    samples_per_rev: int,
+    threshold: float | None = None,
+    rpm_range: tuple[float, float] | None = None,
+) -> int:
+    """Factor that makes ``samples_per_rev * factor`` angle samples at least as dense as the time samples.
+
+    At that density no content of the time signal folds over, so a low-pass in the angle domain can
+    remove the orders above ``samples_per_rev / 2`` before keeping every ``factor``-th sample. The
+    density is checked at the slowest revolution between two pulses (no slower than ``rpm_lo`` with
+    ``rpm_range``).
+    """
+    t = rising_edge_times(np.asarray(tacho, dtype=float), fs, threshold)
+    seconds_per_rev = float(np.max(np.diff(t))) * pulses_per_rev
+    if rpm_range is not None and rpm_range[0] > 0:
+        seconds_per_rev = min(seconds_per_rev, 60 / rpm_range[0])
+    return max(1, int(np.ceil(fs * seconds_per_rev / samples_per_rev)))
+
+
 class AngleResample(AudioOperation[NDArrayReal, NDArrayReal]):
     """Linear interpolation of each channel at given sample times (angle-domain resampling).
 
