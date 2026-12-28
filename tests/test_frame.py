@@ -1,3 +1,4 @@
+import matplotlib.pyplot as plt
 import numpy as np
 import pytest
 import wandas as wd
@@ -65,6 +66,27 @@ def test_rpm_rejects_bad_arguments_and_signals_without_pulses():
         frame.rpm(pulses_per_rev=0)
     with pytest.raises(ValueError, match="rising edges"):
         frame.rpm().data
+
+
+def test_rpm_warns_for_a_channel_without_tachometer_pulses(recwarn):
+    tacho, _ = _run_up_tacho()
+    noise = np.random.default_rng(0).normal(size=len(tacho))
+    frame = _frame(np.vstack([noise, tacho]), ch_labels=["vib", "tacho"])
+
+    _ = frame["tacho"].rpm().data
+    assert not recwarn.list
+    with pytest.warns(UserWarning, match="does not look like a tachometer"):
+        _ = frame.rpm().data
+
+
+def test_rpm_does_not_warn_for_a_few_missing_pulses(recwarn):
+    tacho, _ = _run_up_tacho()
+    for start in (FS * 2, FS * 5):
+        tacho[start : start + FS // 20] = 0.0
+
+    _ = _frame(tacho).rpm().data
+
+    assert not recwarn.list
 
 
 def test_rpm_replays_from_a_recipe():
@@ -200,6 +222,28 @@ def test_order_spectrum_peaks_at_the_orders_with_peak_amplitude():
     assert spec.orders[1] == pytest.approx(1 / 16)
 
 
+@pytest.mark.parametrize("method", ["fft", "welch"])
+def test_spectra_of_an_angle_frame_are_over_orders(method):
+    angle = _run_up_frame().angle_resample("tacho")
+
+    spec = getattr(angle, method)()
+
+    assert type(spec) is OrderSpectralFrame
+    plain = getattr(ExtrasFrame.from_frame(angle), method)()
+    np.testing.assert_array_equal(np.asarray(spec.data), np.asarray(plain.data))
+    assert spec.operation_history == plain.operation_history
+    fig, ax = plt.subplots()
+    spec.plot(ax=ax)
+    assert ax.get_xlabel() == "Order"
+    plt.close(fig)
+
+    registry = recipe_registry()
+    plan = RecipePlan.from_frame(spec, input_names=("signal",), registry=registry)
+    replayed = plan.apply({"signal": _run_up_frame()}, registry=registry)
+    assert type(replayed) is OrderSpectralFrame
+    np.testing.assert_allclose(np.asarray(replayed.data), np.asarray(spec.data))
+
+
 def test_rpm_range_keeps_only_that_speed():
     frame = _run_up_frame()
 
@@ -291,6 +335,15 @@ def test_order_tracks_read_an_order_between_bins():
     tracks = frame.order_tracks([3.03], tacho="tacho", revs_per_block=8, window="flattop")
 
     np.testing.assert_allclose(tracks["amplitude"], 0.5, rtol=0.01)
+
+
+def test_order_tracks_says_what_is_wrong_with_its_arguments():
+    frame = _run_up_frame()
+
+    with pytest.raises(ValueError, match="orders is empty"):
+        frame.order_tracks([], tacho="tacho")
+    with pytest.raises(ValueError, match=r"revs_per_block=500 revolutions is longer than the signal, which has 15\d"):
+        frame.order_tracks([1.0], tacho="tacho", revs_per_block=500)
 
 
 def test_recipe_registry_has_every_decorated_method():

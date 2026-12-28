@@ -6,6 +6,7 @@ does not build Frames or touch Frame metadata; that is the job of the ExtrasFram
 
 from __future__ import annotations
 
+import warnings
 from typing import Any
 
 import numpy as np
@@ -29,6 +30,28 @@ def rising_edge_times(x: np.ndarray, fs: float, threshold: float | None = None) 
         raise ValueError("fewer than 3 rising edges in the tachometer signal; check threshold")
     frac = (thr - x[edges - 1]) / (x[edges] - x[edges - 1])
     return (edges - 1 + frac) / fs
+
+
+MAX_INTERVAL_CHANGE = 0.2
+"""Typical relative change between neighbouring pulse intervals above which rpm() warns.
+
+A shaft cannot change its speed this much from pulse to pulse; a vibration, or edges found in noise, does.
+The median is compared, so a few missing or extra pulses do not warn.
+"""
+
+
+def warn_if_not_pulses(edge_times: np.ndarray) -> None:
+    """Warn when the intervals between rising edges are too irregular for a tachometer."""
+    intervals = np.diff(edge_times)
+    change = float(np.median(np.abs(np.diff(intervals)) / intervals[:-1]))
+    if change > MAX_INTERVAL_CHANGE:
+        warnings.warn(
+            f"the time between rising edges typically changes by {change:.0%} from one pulse to the next, so this "
+            "channel does not look like a tachometer and its rpm is probably meaningless; pick the tachometer "
+            "channel first, for example frame['tacho'].rpm(), or set threshold if the pulses are noisy",
+            UserWarning,
+            stacklevel=2,
+        )
 
 
 class TachoRpm(ChannelIndependentAudioOperation[NDArrayReal, NDArrayReal]):
@@ -56,6 +79,7 @@ class TachoRpm(ChannelIndependentAudioOperation[NDArrayReal, NDArrayReal]):
         out = np.empty_like(rows)
         for i, x in enumerate(rows):
             t = rising_edge_times(x, fs, threshold)
+            warn_if_not_pulses(t)
             rpm = 60.0 / (ppr * np.diff(t))
             out[i] = np.interp(t_samples, 0.5 * (t[1:] + t[:-1]), rpm)
         return out.reshape(np.shape(data))
