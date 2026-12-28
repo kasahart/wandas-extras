@@ -35,6 +35,7 @@ Issues = "https://github.com/kasahart/wandas-extras/issues"
 # with no change here. Raise them together with wandas.
 test = [
     "pytest>=8.3.5",
+    "wandas[io]",  # h5py, for the tests that go through a WDF file
     "ruff==0.14.4",
     "ty==0.0.26",
 ]

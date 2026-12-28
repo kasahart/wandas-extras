@@ -8,11 +8,30 @@
 `recipe_registry()` を渡すと、Recipe に保存して別の入力で再実行できます。
 本体へ移したあとも、同じ名前と引数で呼べます。
 
+## 入れ方
+
+PyPI にはまだ出していません。GitHub から入れます（wandas も一緒に入ります）。
+
+```bash
+uv pip install git+https://github.com/kasahart/wandas-extras   # pip でも同じ
+```
+
+## 使い方
+
 ```python
 from wandas_extras import ExtrasFrame
 
 tacho = ExtrasFrame.read_wav("tacho.wav")
 rpm = tacho.rpm(pulses_per_rev=1)  # 回転数の ChannelFrame（単位 rpm）
+```
+
+すでに wandas のフレームがあるときは、`from_frame` で変換します。ラベル、単位、校正、履歴はそのまま残り、計算はしません。
+
+```python
+import wandas as wd
+
+frame = ExtrasFrame.from_frame(wd.load("run.wdf"))  # WDF を読むには wandas[io] が要ります
+tracks = frame.order_tracks([1, 2, 3], tacho="tacho")
 ```
 
 `modal_parameters` は、FRF のフレームを受け取り、モードごとの辞書のリストを返す関数です（まだメソッドにしていません）。
