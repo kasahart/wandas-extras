@@ -1,6 +1,8 @@
 import numpy as np
 import pytest
 import wandas as wd
+from wandas.core.metadata import ChannelCalibration
+from wandas.frames.channel import ChannelFrame
 from wandas.pipeline import RecipePlan, recipe_definition
 
 import wandas_extras.frame as extras_frame
@@ -89,6 +91,46 @@ def test_read_wav_returns_extras_frame(tmp_path):
 
     assert type(frame) is ExtrasFrame, "raise the wandas floor in pyproject.toml to a version with #644"
     assert frame.rpm().channels[0].unit == "rpm"
+
+
+def test_a_loaded_wdf_becomes_an_extras_frame(tmp_path):
+    source = wd.from_numpy(np.asarray(_run_up_frame().data), FS, ch_labels=["vib", "tacho"], ch_units=["m/s^2", "V"])
+    source = source.with_metadata({"site": "A"}).with_source_time_offset(1.5)
+    source.high_pass_filter(1.0).save(tmp_path / "run.wdf")
+    loaded = wd.load(tmp_path / "run.wdf")
+    assert type(loaded) is ChannelFrame
+
+    frame = ExtrasFrame.from_frame(loaded)
+
+    assert type(frame) is ExtrasFrame
+    np.testing.assert_array_equal(frame.data, loaded.data)
+    assert frame.channels.to_list() == loaded.channels.to_list()
+    assert frame.metadata == loaded.metadata and frame.label == loaded.label
+    assert frame.operation_history == loaded.operation_history != []
+    np.testing.assert_array_equal(frame.source_time, loaded.source_time)
+    tracks = frame.order_tracks([3.0], tacho=-1, window="flattop")
+    np.testing.assert_allclose(tracks["amplitude"], 0.5, rtol=0.01)
+
+
+def test_from_frame_keeps_calibration_and_replays_from_a_recipe():
+    tacho, _ = _run_up_tacho()
+    calibrated = wd.from_numpy(tacho, FS, ch_labels=["tacho"]).with_calibration([ChannelCalibration(2.0, "V")])
+
+    frame = ExtrasFrame.from_frame(calibrated)
+
+    assert frame.channels[0].calibration == calibrated.channels[0].calibration
+    np.testing.assert_allclose(frame.data, 2.0 * tacho)
+
+    registry = recipe_registry()
+    rpm = ExtrasFrame.from_frame(wd.from_numpy(tacho, FS).low_pass_filter(2000.0)).rpm()
+    plan = RecipePlan.from_frame(rpm, input_names=("tacho",), registry=registry)
+    replayed = plan.apply({"tacho": ExtrasFrame.from_frame(wd.from_numpy(tacho, FS))}, registry=registry)
+    np.testing.assert_allclose(replayed.data, rpm.data)
+
+
+def test_from_frame_refuses_other_frames():
+    with pytest.raises(TypeError, match="got SpectralFrame"):
+        ExtrasFrame.from_frame(wd.from_numpy(np.zeros(8), FS).fft())
 
 
 def test_plain_channel_frame_does_not_change():

@@ -9,11 +9,12 @@ When a method moves into wandas, it keeps its name and arguments.
 from __future__ import annotations
 
 from collections.abc import Mapping
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import dask.array as da
 import numpy as np
 import pandas as pd
+from wandas.core.base_frame import BaseFrame
 from wandas.core.metadata import ChannelCalibration
 from wandas.frames.channel import ChannelFrame
 from wandas.frames.spectral import SpectralFrame
@@ -34,6 +35,9 @@ from wandas_extras.operations import (
     validate_rpm_params,
 )
 
+if TYPE_CHECKING:
+    from typing_extensions import Self
+
 ORDER_PASSBAND = 0.4
 """order_tracks takes orders up to this times samples_per_rev (about 2 % low there, by flattop)."""
 
@@ -52,9 +56,34 @@ def _validate_angle_resample(params: Mapping[str, Any]) -> None:
 class ExtrasFrame(ChannelFrame):
     """ChannelFrame with the analyses of wandas-extras.
 
-    Create it like a ChannelFrame (``ExtrasFrame.read_wav(path)``, ``ExtrasFrame.from_numpy(...)``).
+    Create it like a ChannelFrame (``ExtrasFrame.read_wav(path)``, ``ExtrasFrame.from_numpy(...)``),
+    or from a ChannelFrame you already have with :meth:`from_frame`.
     Processing methods return ExtrasFrame again, so the methods stay available along a chain.
     """
+
+    @classmethod
+    def from_frame(cls, frame: BaseFrame[Any]) -> Self:
+        """Wrap a ChannelFrame, such as the result of ``wandas.load("x.wdf")``, to add these methods.
+
+        Nothing is computed or copied: the samples stay lazy, and the labels, units, calibration,
+        metadata, source times and history are those of ``frame``, which is left unchanged.
+
+        A Recipe extracted from the result starts at the source of ``frame``. If it uses methods of
+        this package, give it an ExtrasFrame when you apply it.
+        """
+        if not isinstance(frame, ChannelFrame):
+            raise TypeError(f"from_frame needs a wandas ChannelFrame, got {type(frame).__name__}")
+        return cls(
+            data=frame._data,
+            sampling_rate=frame.sampling_rate,
+            label=frame.label,
+            metadata=frame.metadata,
+            channel_metadata=frame.channels.to_list(),
+            channel_ids=frame._channel_ids,
+            previous=frame.previous,
+            source_time_offset=frame.source_time_offset,
+            lineage=frame.lineage,
+        )
 
     @recipe_operation("wandas_extras.channel.rpm", validate_params=_validate_rpm)
     def rpm(self, pulses_per_rev: int = 1, threshold: float | None = None) -> ExtrasFrame:
