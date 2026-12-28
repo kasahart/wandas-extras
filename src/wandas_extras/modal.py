@@ -64,6 +64,10 @@ def modal_parameters(
     comes from the half-power bandwidth. ``method="sdof_fit"`` then fits one mode plus residual
     terms to the receptance in ``fr * (1 +- 3 zeta)`` (or the given band) by complex least squares.
 
+    The fit knows one mode only. When a neighbouring mode lies inside its range, use ``half_power``
+    or give narrow ``bands_hz``: for modes at 200 and 206 Hz with a damping ratio of 0.0100 each,
+    ``sdof_fit`` returns 0.0065 and 0.0061, ``half_power`` 0.0104 and 0.0103.
+
     Args:
         frf: A one-channel frame with complex FRF values and ``freqs``, such as one channel of
             ``frame.transfer_function()``.

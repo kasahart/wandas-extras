@@ -94,6 +94,10 @@ class ExtrasFrame(ChannelFrame):
         before the first and after the last interval). Edge times are refined by linear
         interpolation between samples.
 
+        Every channel is treated as a tachometer, so pick that channel first (``frame["tacho"].rpm()``).
+        Computing the result warns when the pulses of a channel are too irregular for a shaft. A
+        steady vibration is as regular as a tachometer and gives no warning.
+
         Args:
             pulses_per_rev: Pulses per revolution.
             threshold: Level of a rising edge in the channel unit. Defaults to the midpoint of each
@@ -212,6 +216,8 @@ class ExtrasFrame(ChannelFrame):
             ``order`` and ``amplitude`` (peak, in the channel unit), one row per channel, block and
             order.
         """
+        if len(orders) == 0:
+            raise ValueError("orders is empty; give the orders to track, for example [1, 2, 3]")
         top = ORDER_PASSBAND * samples_per_rev
         too_high = [o for o in orders if not 0 <= o <= top]
         if too_high:
@@ -223,6 +229,12 @@ class ExtrasFrame(ChannelFrame):
         _, fine_times, factor = self._angle_sample_times(tacho, pulses_per_rev, samples_per_rev, threshold, None)
         times = fine_times[::factor]  # the times of the angles kept in the result
         n_fft = samples_per_rev * revs_per_block
+        if n_fft > angle.n_samples:
+            raise ValueError(
+                f"a block of revs_per_block={revs_per_block} revolutions is longer than the signal, which has "
+                f"{angle.n_samples / samples_per_rev:.1f} revolutions between its first and last pulse; "
+                "give a smaller revs_per_block or a longer recording"
+            )
         spec = angle.stft(n_fft=n_fft, hop_length=n_fft // 2, window=window)
         starts = np.rint(np.asarray(spec.times) * samples_per_rev).astype(int) - n_fft // 2
         full = (starts >= 0) & (starts + n_fft <= angle.n_samples)
@@ -298,7 +310,8 @@ class AngleFrame(ExtrasFrame):
 
     ``sampling_rate`` is samples per revolution, so ``time`` counts revolutions from the start of
     the resampled signal, and every ChannelFrame method works per revolution instead of per
-    second. A spectrum of this frame is over orders.
+    second. A spectrum of this frame is over orders: ``fft()`` and ``welch()`` return an
+    OrderSpectralFrame.
     """
 
     @property
@@ -309,6 +322,15 @@ class AngleFrame(ExtrasFrame):
     def plot(self, *args: Any, xlabel: str | None = None, **kwargs: Any) -> Any:
         """Plot like ChannelFrame, with revolutions on the x-axis."""
         return super().plot(*args, xlabel=xlabel or "Revolutions [rev]", **kwargs)
+
+    # fft() and welch() build their Frame in these two methods, also when a Recipe replays them.
+    def _fft_with_operation(self, operation: Any, *, n_fft: int, win_length: int) -> OrderSpectralFrame:
+        return OrderSpectralFrame._from_spectrum(
+            super()._fft_with_operation(operation, n_fft=n_fft, win_length=win_length)
+        )
+
+    def _welch_with_operation(self, operation: Any) -> OrderSpectralFrame:
+        return OrderSpectralFrame._from_spectrum(super()._welch_with_operation(operation))
 
     @recipe_operation("wandas_extras.angle.order_spectrum")
     def order_spectrum(self, revs_per_block: int = 16, window: str = "hann") -> OrderSpectralFrame:
@@ -329,10 +351,28 @@ class AngleFrame(ExtrasFrame):
 
 
 class OrderSpectralFrame(SpectralFrame):
-    """A spectrum over orders (cycles per revolution), from :meth:`AngleFrame.order_spectrum`.
+    """A spectrum over orders (cycles per revolution), from ``order_spectrum``, ``fft`` or ``welch`` of an AngleFrame.
 
     ``freqs`` holds the orders; ``orders`` is the same array under its proper name.
     """
+
+    @classmethod
+    def _from_spectrum(cls, spectrum: SpectralFrame) -> Self:
+        """The same lazy spectrum with its lineage, as this class."""
+        return cls(
+            data=spectrum._data,
+            sampling_rate=spectrum.sampling_rate,
+            n_fft=spectrum.n_fft,
+            window=spectrum.window,
+            win_length=spectrum.win_length,
+            label=spectrum.label,
+            metadata=spectrum.metadata,
+            channel_metadata=spectrum.channels.to_list(),
+            channel_ids=spectrum._channel_ids,
+            previous=spectrum.previous,
+            source_time_offset=spectrum.source_time_offset,
+            lineage=spectrum.lineage,
+        )
 
     @property
     def orders(self) -> np.ndarray:
