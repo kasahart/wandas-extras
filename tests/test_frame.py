@@ -79,14 +79,54 @@ def test_rpm_warns_for_a_channel_without_tachometer_pulses(recwarn):
         _ = frame.rpm().data
 
 
-def test_rpm_does_not_warn_for_a_few_missing_pulses(recwarn):
-    tacho, _ = _run_up_tacho()
+def test_missing_pulses_warn_with_their_number_and_place():
+    frame = _run_up_frame()
+    data = np.array(frame.data)
     for start in (FS * 2, FS * 5):
-        tacho[start : start + FS // 20] = 0.0
+        data[1, start : start + FS // 20] = 0.0
+    gaps = _frame(data, ch_labels=["vib", "tacho"])
 
-    _ = _frame(tacho).rpm().data
+    with pytest.warns(UserWarning, match=r"miss pulses in 2 place\(s\), the first at 1\.9"):
+        _ = gaps["tacho"].rpm().data
+    with pytest.warns(UserWarning, match=r"miss pulses in 2 place\(s\)") as caught:
+        gaps.order_tracks([1.0], tacho="tacho")
+    assert len(caught) == 1
+
+
+def test_a_gap_outside_the_rpm_range_does_not_warn(recwarn):
+    data = np.array(_run_up_frame().data)
+    data[1, FS * 2 : FS * 2 + FS // 20] = 0.0
+
+    _ = _frame(data).angle_resample(1, rpm_range=(1200.0, 1700.0)).data
 
     assert not recwarn.list
+
+
+@pytest.mark.parametrize("noise_rms", [0.0, 0.10, 0.15, 0.30])
+def test_noise_on_slow_edges_adds_no_pulses(noise_rms, recwarn):
+    """Pulses of 5 V through a 300 Hz low-pass, 600 to 3,000 rpm: noise crosses the threshold more than once."""
+    pulses, true_rpm = _run_up_tacho(rpm1=3000.0)
+    t = np.arange(len(pulses)) / FS
+    rev = 600 / 60 * t + 0.5 * (3000 - 600) / 60 / 8.0 * t**2
+    smooth = np.asarray(_frame(pulses).low_pass_filter(300.0).data)
+    tacho = smooth + noise_rms * np.random.default_rng(0).normal(size=len(smooth))
+    frame = _frame(np.vstack([np.sin(2 * np.pi * rev), tacho]), ch_labels=["vib", "tacho"])
+
+    rpm = np.asarray(frame["tacho"].rpm().data)
+    tracks = frame.order_tracks([1.0], tacho="tacho", window="flattop")
+
+    np.testing.assert_allclose(rpm[FS:-FS], true_rpm[FS:-FS], rtol=0.03)
+    np.testing.assert_allclose(tracks["amplitude"], 1.0, rtol=0.02)
+    assert not recwarn.list
+
+
+@pytest.mark.parametrize("threshold", [0.0, 0.1, 2.5, 4.9])
+def test_a_threshold_near_the_ends_of_the_pulses_finds_them_all(threshold):
+    tacho, _ = _run_up_tacho()
+
+    rpm = _frame(tacho).rpm(threshold=threshold).data
+
+    np.testing.assert_allclose(rpm, _frame(tacho).rpm().data, rtol=0.01)
 
 
 def test_rpm_replays_from_a_recipe():

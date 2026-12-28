@@ -22,26 +22,67 @@ def validate_rpm_params(pulses_per_rev: Any, threshold: Any) -> None:
         raise ValueError(f"threshold must be a number or None, got {threshold!r}")
 
 
+HYSTERESIS = 0.1
+"""Half width of the band around the threshold that a pulse must cross, as a share of the peak-to-peak value."""
+
+
 def rising_edge_times(x: np.ndarray, fs: float, threshold: float | None = None) -> np.ndarray:
-    """Times [s] of the rising edges of a pulse train, refined by linear interpolation."""
-    thr = 0.5 * (np.max(x) + np.min(x)) if threshold is None else threshold
-    edges = np.flatnonzero((x[1:] > thr) & (x[:-1] <= thr)) + 1
+    """Times [s] of the rising edges of a pulse train, refined by linear interpolation.
+
+    An edge counts once the signal has gone from below to above a band around the threshold, so
+    noise on a slow edge does not add pulses. Its time is the last crossing of the threshold
+    itself on the way up. The band is never wider than halfway to the smallest and largest value,
+    so a threshold close to either still finds the pulses.
+    """
+    low, high = float(np.min(x)), float(np.max(x))
+    thr = 0.5 * (high + low) if threshold is None else threshold
+    band = HYSTERESIS * (high - low)
+    # 1 above the band, -1 below it, 0 inside. The start counts as below, so that its first pulse is kept.
+    side = np.where(
+        x > thr + min(band, 0.5 * (high - thr)), 1, np.where(x <= thr - min(band, 0.5 * (thr - low)), -1, 0)
+    )
+    if x[0] <= thr:
+        side[0] = -1
+    outside = np.flatnonzero(side)
+    risen = outside[1:][np.diff(side[outside]) == 2]
+    crossings = np.flatnonzero((x[1:] > thr) & (x[:-1] <= thr)) + 1
+    edges = crossings[np.searchsorted(crossings, risen, side="right") - 1]
     if len(edges) < 3:
         raise ValueError("fewer than 3 rising edges in the tachometer signal; check threshold")
     frac = (thr - x[edges - 1]) / (x[edges] - x[edges - 1])
     return (edges - 1 + frac) / fs
 
 
+MISSING_PULSE_RATIO = 1.5
+"""An interval this many times longer than both of its neighbours is taken for a missing pulse."""
+
+
+def warn_if_pulses_are_missing(edge_times: np.ndarray, longest: float = np.inf) -> None:
+    """Warn about gaps in a pulse train; intervals above ``longest`` [s] are not used and not reported."""
+    intervals = np.diff(edge_times)
+    middle = intervals[1:-1]
+    neighbours = np.maximum(intervals[:-2], intervals[2:])
+    gaps = np.flatnonzero((middle > MISSING_PULSE_RATIO * neighbours) & (middle <= longest)) + 1
+    if len(gaps):
+        warnings.warn(
+            f"the tachometer seems to miss pulses in {len(gaps)} place(s), the first at {edge_times[gaps[0]]:.4g} s: "
+            "the speed reads too low there and the order amplitudes are wrong; set threshold if the pulses differ in "
+            "height, or trim the recording to a part without gaps",
+            UserWarning,
+            stacklevel=2,
+        )
+
+
 MAX_INTERVAL_CHANGE = 0.2
 """Typical relative change between neighbouring pulse intervals above which rpm() warns.
 
 A shaft cannot change its speed this much from pulse to pulse; a vibration, or edges found in noise, does.
-The median is compared, so a few missing or extra pulses do not warn.
+The median is compared, so a few missing or extra pulses do not count.
 """
 
 
 def warn_if_not_pulses(edge_times: np.ndarray) -> None:
-    """Warn when the intervals between rising edges are too irregular for a tachometer."""
+    """Warn when the intervals between rising edges are too irregular for a tachometer, or when pulses are missing."""
     intervals = np.diff(edge_times)
     change = float(np.median(np.abs(np.diff(intervals)) / intervals[:-1]))
     if change > MAX_INTERVAL_CHANGE:
@@ -52,6 +93,8 @@ def warn_if_not_pulses(edge_times: np.ndarray) -> None:
             UserWarning,
             stacklevel=2,
         )
+    else:
+        warn_if_pulses_are_missing(edge_times)
 
 
 class TachoRpm(ChannelIndependentAudioOperation[NDArrayReal, NDArrayReal]):
