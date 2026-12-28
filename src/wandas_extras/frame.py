@@ -32,7 +32,9 @@ from wandas_extras.operations import (
     TachoRpm,
     angle_oversampling,
     angle_sample_times,
+    rising_edge_times,
     validate_rpm_params,
+    warn_if_pulses_are_missing,
 )
 
 if TYPE_CHECKING:
@@ -92,10 +94,12 @@ class ExtrasFrame(ChannelFrame):
         The speed between two rising edges is ``60 / (pulses_per_rev * interval)``. It is placed at
         the middle of the interval and linearly interpolated onto the sample times (held constant
         before the first and after the last interval). Edge times are refined by linear
-        interpolation between samples.
+        interpolation between samples. A pulse counts once it has crossed a band of 10 % of the
+        peak-to-peak value on both sides of ``threshold``, so noise on a slow edge adds no pulses.
 
         Every channel is treated as a tachometer, so pick that channel first (``frame["tacho"].rpm()``).
-        Computing the result warns when the pulses of a channel are too irregular for a shaft. A
+        Computing the result warns when the pulses of a channel are too irregular for a shaft, or
+        when single pulses seem to be missing. A
         steady vibration is as regular as a tachometer and gives no warning.
 
         Args:
@@ -164,7 +168,7 @@ class ExtrasFrame(ChannelFrame):
         channels stay lazy. The angles run from the first to the last rising edge in steps of
         ``1 / samples_per_rev`` revolution, and each channel is linearly interpolated at the times
         of those angles. A Recipe records these arguments, so replaying it finds the pulses of its
-        own input again.
+        own input again. A missing pulse shifts the angles after it and gives a warning.
 
         Orders above ``samples_per_rev / 2`` are removed, not folded into lower orders: the
         channels are first interpolated at ``samples_per_rev * factor`` angles per revolution, with
@@ -188,7 +192,9 @@ class ExtrasFrame(ChannelFrame):
             An AngleFrame whose sample axis is revolutions (``sampling_rate`` is samples per
             revolution) with the other channels.
         """
-        index, times, factor = self._angle_sample_times(tacho, pulses_per_rev, samples_per_rev, threshold, rpm_range)
+        index, times, factor = self._angle_sample_times(
+            tacho, pulses_per_rev, samples_per_rev, threshold, rpm_range, warn_about_gaps=True
+        )
         return self._angle_frame(index, times, samples_per_rev, factor)
 
     def order_tracks(
@@ -259,6 +265,7 @@ class ExtrasFrame(ChannelFrame):
         samples_per_rev: int,
         threshold: float | None,
         rpm_range: tuple[float, float] | None,
+        warn_about_gaps: bool = False,
     ) -> tuple[int, np.ndarray, int]:
         """Index of the tachometer channel, the times of the oversampled angles and the oversampling factor.
 
@@ -275,6 +282,10 @@ class ExtrasFrame(ChannelFrame):
         tacho_data = np.asarray(self._float_data[index].compute())
         fs = float(self.sampling_rate)
         factor = angle_oversampling(tacho_data, fs, pulses_per_rev, samples_per_rev, threshold, rpm_range)
+        if warn_about_gaps:
+            slowest = rpm_range[0] if rpm_range is not None else 0
+            longest = 60 / (pulses_per_rev * slowest) if slowest > 0 else np.inf
+            warn_if_pulses_are_missing(rising_edge_times(tacho_data, fs, threshold), longest)
         times = angle_sample_times(tacho_data, fs, pulses_per_rev, samples_per_rev * factor, threshold, rpm_range)
         return index, times, factor
 
